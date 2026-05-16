@@ -1,0 +1,81 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Spring AI — Groq Profile (RENDER / RAILWAY / GCP Cloud Run)
+# Activate: SPRING_PROFILES_ACTIVE=groq
+# Best for: Cloud free-tier (no GPU, limited RAM), CI/CD
+# API:      https://console.groq.com — free tier: 14,400 req/day
+# Models:   llama-3.1-70b-versatile (free), llama-3.1-8b-instant (faster)
+#
+# Groq uses the OpenAI-compatible API format — Spring AI OpenAI client works.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+spring:
+  ai:
+    # ── Groq via OpenAI-compatible endpoint ────────────────────────────────────
+    openai:
+      api-key:  ${GROQ_API_KEY:}
+      base-url: https://api.groq.com/openai   # Groq's OpenAI-compat endpoint
+      chat:
+        enabled: true
+        options:
+          model:       llama-3.1-70b-versatile   # Best free model on Groq
+          temperature: 0.1
+          max-tokens:  4096
+          top-p:       0.95
+          # Groq-specific: ultra-low latency inference (tokens/sec >> OpenAI)
+      embedding:
+        enabled: true
+        options:
+          # Groq doesn't provide embeddings — use a local fallback
+          # Spring AI will use this model name but we override the bean
+          model: text-embedding-ada-002   # Placeholder; actual bean uses Qdrant
+
+    # ── Embedding fallback: in-process sentence transformer ───────────────────
+    # Since Groq has no embedding endpoint, we use a lightweight local model
+    # via the transformers.js bridge or a simple TF-IDF for free-tier deploys.
+    # The StrategyVectorStore seeds from classpath resources on startup.
+    ollama:
+      base-url:  ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:      { enabled: false }
+      embedding:
+        enabled: ${OLLAMA_EMBEDDING_ENABLED:false}
+        model:   nomic-embed-text
+
+# ── Application Config ────────────────────────────────────────────────────────
+trading:
+  llm:
+    provider:    groq
+    model:       llama-3.1-70b-versatile
+    max-tokens:  4096
+    temperature: 0.1
+    description: "Llama 3.1 70B via Groq API (free 14,400 req/day, ultra-fast)"
+
+  rag:
+    embedding:
+      # Use OpenAI embeddings if OPENAI_API_KEY is also set,
+      # otherwise fall back to simple keyword search in VectorStore
+      model:     ${RAG_EMBEDDING_MODEL:text-embedding-3-small}
+      dimension: ${RAG_EMBEDDING_DIM:1536}
+      provider:  ${RAG_EMBEDDING_PROVIDER:openai}
+
+# ── Rate Limiting — Groq free tier ───────────────────────────────────────────
+# Free limits: 14,400 req/day, 6,000 tokens/min for llama-3.1-70b
+resilience4j:
+  ratelimiter:
+    instances:
+      ai-chat:
+        limitForPeriod:     10      # 10 requests per minute (conservative)
+        limitRefreshPeriod: 60s
+        timeoutDuration:    15s
+  retry:
+    instances:
+      ai-chat:
+        maxAttempts:        3
+        waitDuration:       2s
+        retryExceptions:
+          - org.springframework.web.client.HttpServerErrorException
+          - java.net.SocketTimeoutException
+
+logging:
+  level:
+    org.springframework.ai.openai: INFO
+    root: INFO

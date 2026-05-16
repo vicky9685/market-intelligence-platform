@@ -1,0 +1,117 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Azure Container Apps — Market Intelligence Platform
+# Free Tier: 180,000 vCPU-seconds + 360,000 GB-seconds per month FREE
+#            + Azure Database for PostgreSQL Flexible Server (Burstable B1ms)
+#
+# Prerequisites:
+#   az login
+#   az extension add --name containerapp --upgrade
+#
+# Deploy:
+#   az group create --name mip-rg --location southeastasia
+#   az containerapp up \
+#     --name mip-api \
+#     --resource-group mip-rg \
+#     --environment mip-env \
+#     --image ghcr.io/your-org/mip-api:latest \
+#     --target-port 8080 \
+#     --ingress external \
+#     --env-vars SPRING_PROFILES_ACTIVE=groq TZ=Asia/Kolkata
+#
+# Or use this full bicep/YAML:
+#   az deployment group create \
+#     --resource-group mip-rg \
+#     --template-file deploy/azure/main.bicep \
+#     --parameters groqApiKey=<key> dbPassword=<pass>
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Azure Container Apps Environment + App definition
+# Apply via: az containerapp create --yaml deploy/azure/azure-container-apps.yaml
+
+properties:
+  managedEnvironmentId: /subscriptions/${SUBSCRIPTION_ID}/resourceGroups/mip-rg/providers/Microsoft.App/managedEnvironments/mip-env
+
+  configuration:
+    ingress:
+      external:   true
+      targetPort: 8080
+      transport:  http
+      corsPolicy:
+        allowedOrigins:   ['*']
+        allowedMethods:   [GET, POST, PUT, DELETE, OPTIONS]
+        allowedHeaders:   ['*']
+        allowCredentials: false
+      # SSE streaming — disable buffering
+      customHeaders:
+        - name:  X-Accel-Buffering
+          value: no
+
+    secrets:
+      - name:  groq-api-key
+        value: ${GROQ_API_KEY}
+      - name:  db-password
+        value: ${POSTGRES_PASSWORD}
+      - name:  db-url
+        value: ${SPRING_DATASOURCE_URL}
+
+    registries: []   # Add ACR config here if using Azure Container Registry
+
+    dapr:
+      enabled: false
+
+  template:
+    containers:
+      - name:  mip-api
+        image: ghcr.io/your-org/mip-api:latest   # Replace with your image
+
+        resources:
+          cpu:    0.5    # 0.5 vCPU — well within free tier
+          memory: 1.0Gi
+
+        env:
+          - name:  SPRING_PROFILES_ACTIVE
+            value: groq
+          - name:  TZ
+            value: Asia/Kolkata
+          - name:  JAVA_OPTS
+            value: "-Xmx700m -XX:+UseZGC -Dspring.profiles.active=groq,no-kafka"
+          - name:  SERVER_PORT
+            value: "8080"
+          - name:  GROQ_API_KEY
+            secretRef: groq-api-key
+          - name:  SPRING_DATASOURCE_PASSWORD
+            secretRef: db-password
+          - name:  SPRING_DATASOURCE_URL
+            secretRef: db-url
+          - name:  SPRING_DATASOURCE_USERNAME
+            value: trading
+
+        probes:
+          - type: Startup
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds:       10
+            failureThreshold:    12   # 2 minutes to start
+          - type: Liveness
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds:   30
+            failureThreshold: 3
+          - type: Readiness
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            periodSeconds:       10
+            failureThreshold:    3
+
+    scale:
+      minReplicas: 0     # Scale to zero (saves free tier quota)
+      maxReplicas: 3
+      rules:
+        - name: http-scaling
+          http:
+            metadata:
+              concurrentRequests: "20"

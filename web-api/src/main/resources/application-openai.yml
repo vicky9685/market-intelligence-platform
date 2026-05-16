@@ -1,0 +1,72 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Spring AI — OpenAI Profile
+# Activate: SPRING_PROFILES_ACTIVE=openai
+# Best for: Production, highest quality analysis
+# Cost:     GPT-4o-mini ~$0.15/1M input tokens (very cheap)
+#           text-embedding-3-small ~$0.02/1M tokens
+#
+# Get API key: https://platform.openai.com/api-keys
+# Set: OPENAI_API_KEY=sk-...
+# ═══════════════════════════════════════════════════════════════════════════════
+
+spring:
+  ai:
+    # ── OpenAI Chat ────────────────────────────────────────────────────────────
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: https://api.openai.com   # Default; override for Azure OpenAI
+      chat:
+        enabled: true
+        options:
+          model:            gpt-4o-mini   # Best cost-quality ratio for trading
+          temperature:      0.1
+          max-tokens:       4096
+          top-p:            0.95
+          frequency-penalty: 0.0
+          presence-penalty:  0.0
+          # For production, consider gpt-4o for complex derivatives analysis:
+          # model: gpt-4o
+      embedding:
+        enabled: true
+        options:
+          model:      text-embedding-3-small   # 1536-dim, cheap and accurate
+          dimensions: 1536
+
+    # ── Disable Ollama ─────────────────────────────────────────────────────────
+    ollama:
+      base-url: "http://localhost:11434"
+      chat:      { enabled: false }
+      embedding: { enabled: false }
+
+# ── Application Config ────────────────────────────────────────────────────────
+trading:
+  llm:
+    provider:    openai
+    model:       gpt-4o-mini
+    max-tokens:  4096
+    temperature: 0.1
+    description: "GPT-4o-mini via OpenAI API (best quality, pay-per-use)"
+
+  rag:
+    embedding:
+      model:     text-embedding-3-small
+      dimension: 1536
+      provider:  openai
+
+# ── Rate Limiting — OpenAI Tier 1 limits ─────────────────────────────────────
+resilience4j:
+  ratelimiter:
+    instances:
+      openai-chat:
+        limitForPeriod:      500     # 500 RPM for gpt-4o-mini (Tier 1)
+        limitRefreshPeriod:  60s
+        timeoutDuration:     10s
+      openai-embedding:
+        limitForPeriod:      3000    # 3000 RPM for embeddings
+        limitRefreshPeriod:  60s
+        timeoutDuration:     5s
+
+logging:
+  level:
+    org.springframework.ai.openai: INFO
+    root: INFO

@@ -1,0 +1,177 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# OCI Always Free Tier — Full Stack Deploy
+# VM: Ampere A1 Flex — 4 OCPU + 24GB RAM (ALWAYS FREE, forever)
+#
+# Setup steps:
+#   1. Create OCI account at oracle.com/cloud/free
+#   2. Launch VM.Standard.A1.Flex (4 OCPU, 24GB RAM, Oracle Linux 9)
+#   3. SSH into VM and run:
+#      sudo dnf install -y docker docker-compose-plugin
+#      sudo systemctl enable --now docker
+#      sudo usermod -aG docker opc
+#      git clone <your-repo> && cd market-intelligence-platform
+#      cp .env.oci .env
+#      docker compose -f deploy/oci/docker-compose.oci.yml up -d
+#   4. Open OCI Security List: ports 80, 443, 8080
+#
+# This config runs the FULL stack including Ollama (LLM) and Kafka
+# 24GB RAM is more than enough for everything!
+# ═══════════════════════════════════════════════════════════════════════════════
+
+services:
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: mip-postgres
+    restart: always
+    environment:
+      POSTGRES_DB:       trading_db
+      POSTGRES_USER:     trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../../infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test:     ["CMD-SHELL", "pg_isready -U trading -d trading_db"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.7.0
+    container_name: mip-zookeeper
+    restart: always
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper
+
+  kafka:
+    image: confluentinc/cp-kafka:7.7.0
+    container_name: mip-kafka
+    restart: always
+    depends_on: [zookeeper]
+    environment:
+      KAFKA_BROKER_ID:                        1
+      KAFKA_ZOOKEEPER_CONNECT:               zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS:            PLAINTEXT://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP:  PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE:       "true"
+      KAFKA_LOG_RETENTION_HOURS:             48
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+  # Ollama — runs Llama 3.1 8B (5GB) or 3.2 3B (2GB lighter option)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mip-ollama
+    restart: always
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_NUM_PARALLEL: 2
+      OLLAMA_MAX_LOADED_MODELS: 1
+    entrypoint: >
+      /bin/sh -c "ollama serve &
+      sleep 15 &&
+      ollama pull ${OLLAMA_MODEL:-llama3.1:8b} &&
+      wait"
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  app:
+    image: ${DOCKER_IMAGE:-mip-api:latest}
+    build:
+      context:    ../../
+      dockerfile: Dockerfile
+    container_name: mip-api
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      ollama:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE:         ollama
+      SPRING_DATASOURCE_URL:          jdbc:postgresql://postgres:5432/trading_db
+      SPRING_DATASOURCE_USERNAME:     trading
+      SPRING_DATASOURCE_PASSWORD:     ${POSTGRES_PASSWORD}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      OLLAMA_BASE_URL:                http://ollama:11434
+      OLLAMA_MODEL:                   ${OLLAMA_MODEL:-llama3.1:8b}
+      TZ:                             Asia/Kolkata
+      JAVA_OPTS: >-
+        -Xmx3g
+        -XX:+UseZGC
+        -XX:MaxRAMPercentage=60.0
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test:     ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 30s
+      start_period: 90s
+      retries:  5
+
+  # Nginx reverse proxy + HTTPS (Let's Encrypt)
+  nginx:
+    image: nginx:alpine
+    container_name: mip-nginx
+    restart: always
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - certbot_data:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    command: "/bin/sh -c 'while :; do sleep 6h & wait; nginx -s reload; done & nginx -g \"daemon off;\"'"
+
+  certbot:
+    image: certbot/certbot
+    volumes:
+      - certbot_data:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait; done'"
+
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    container_name: mip-prometheus
+    restart: always
+    volumes:
+      - ../../infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana-oss:11.2.0
+    container_name: mip-grafana
+    restart: always
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?required}
+      GF_SERVER_ROOT_URL:         https://${DOMAIN}/grafana
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+
+volumes:
+  postgres_data:
+  zookeeper_data:
+  kafka_data:
+  ollama_models:
+  prometheus_data:
+  grafana_data:
+  certbot_data:
+  certbot_www:

@@ -1,0 +1,440 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# AWS CloudFormation — Market Intelligence Platform
+# Free Tier: t2.micro EC2 (750h/mo) + RDS db.t3.micro (750h/mo) + 1M Lambda reqs
+#
+# Deploy:
+#   aws cloudformation deploy \
+#     --template-file deploy/aws/cloudformation.yaml \
+#     --stack-name mip-stack \
+#     --parameter-overrides \
+#         GroqApiKey=<your_key> \
+#         DBPassword=<strong_password> \
+#     --capabilities CAPABILITY_IAM \
+#     --region ap-south-1
+#
+# OR push to ECR and use ECS Fargate (ecs-task-definition.json):
+#   aws ecr get-login-password | docker login --username AWS --password-stdin <ECR_URI>
+#   docker build -t mip-api . && docker tag mip-api:latest <ECR_URI>:latest
+#   docker push <ECR_URI>:latest
+# ═══════════════════════════════════════════════════════════════════════════════
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Market Intelligence Platform — Spring AI multi-agent trading system.
+  Uses EC2 t2.micro (free tier) + RDS PostgreSQL + Application Load Balancer.
+
+# ─────────────────────────────── Parameters ──────────────────────────────────
+Parameters:
+
+  AppName:
+    Type:        String
+    Default:     mip
+    Description: Application name prefix
+
+  Environment:
+    Type:        String
+    Default:     prod
+    AllowedValues: [dev, staging, prod]
+
+  InstanceType:
+    Type:        String
+    Default:     t2.micro        # FREE TIER — 750h/month
+    AllowedValues: [t2.micro, t3.micro, t3.small, t3.medium]
+    Description: EC2 instance type (t2.micro is free tier eligible)
+
+  DBInstanceClass:
+    Type:        String
+    Default:     db.t3.micro     # FREE TIER — 750h/month
+    AllowedValues: [db.t3.micro, db.t3.small]
+
+  DBPassword:
+    Type:        String
+    NoEcho:      true
+    MinLength:   12
+    Description: PostgreSQL password (min 12 chars)
+
+  GroqApiKey:
+    Type:        String
+    NoEcho:      true
+    Description: Groq API key for free LLM inference (console.groq.com)
+
+  KeyPairName:
+    Type:        AWS::EC2::KeyPair::KeyName
+    Description: EC2 Key Pair for SSH access (create in EC2 console first)
+
+  DockerImage:
+    Type:        String
+    Default:     ghcr.io/your-org/mip-api:latest
+    Description: Docker image URI (ECR, GHCR, or Docker Hub)
+
+  SpringProfile:
+    Type:        String
+    Default:     groq
+    AllowedValues: [groq, openai, ollama]
+    Description: Spring AI LLM provider profile
+
+# ─────────────────────────────── Mappings ────────────────────────────────────
+Mappings:
+  RegionAMI:
+    ap-south-1:    { AMI: ami-0f58b397bc5c1f2e8 }  # Amazon Linux 2023, Mumbai
+    us-east-1:     { AMI: ami-0c02fb55956c7d316 }  # Amazon Linux 2023, N.Virginia
+    us-west-2:     { AMI: ami-07df274a488ca9195 }  # Amazon Linux 2023, Oregon
+    eu-west-1:     { AMI: ami-0d71ea30463e0ff49 }  # Amazon Linux 2023, Ireland
+    ap-southeast-1:{ AMI: ami-0c3189395e5b39df7 }  # Amazon Linux 2023, Singapore
+
+# ─────────────────────────────── Resources ───────────────────────────────────
+Resources:
+
+  # ── VPC & Networking ────────────────────────────────────────────────────────
+  MipVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock:          10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport:   true
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-vpc
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:               !Ref MipVPC
+      CidrBlock:           10.0.1.0/24
+      AvailabilityZone:    !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-public-1
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:               !Ref MipVPC
+      CidrBlock:           10.0.2.0/24
+      AvailabilityZone:    !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-public-2
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:            !Ref MipVPC
+      CidrBlock:        10.0.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-private-1
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:            !Ref MipVPC
+      CidrBlock:        10.0.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-private-2
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  AttachIGW:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId:             !Ref MipVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MipVPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachIGW
+    Properties:
+      RouteTableId:         !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId:            !Ref InternetGateway
+
+  SubnetRoute1: { Type: AWS::EC2::SubnetRouteTableAssociation, Properties: { SubnetId: !Ref PublicSubnet1, RouteTableId: !Ref PublicRouteTable } }
+  SubnetRoute2: { Type: AWS::EC2::SubnetRouteTableAssociation, Properties: { SubnetId: !Ref PublicSubnet2, RouteTableId: !Ref PublicRouteTable } }
+
+  # ── Security Groups ─────────────────────────────────────────────────────────
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB — allow HTTP/HTTPS from internet
+      VpcId:            !Ref MipVPC
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80,  ToPort: 80,  CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App EC2 — allow from ALB + SSH
+      VpcId:            !Ref MipVPC
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref ALBSecurityGroup }
+        - { IpProtocol: tcp, FromPort: 22,   ToPort: 22,   CidrIp: 0.0.0.0/0 }   # Restrict to your IP in prod
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: RDS — allow from App only
+      VpcId:            !Ref MipVPC
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref AppSecurityGroup }
+
+  # ── RDS PostgreSQL (Free Tier: db.t3.micro, 20GB gp2) ─────────────────────
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: MIP private subnets
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+
+  PostgresDB:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier:  !Sub ${AppName}-postgres
+      DBInstanceClass:       !Ref DBInstanceClass
+      Engine:                postgres
+      EngineVersion:         '16.3'
+      DBName:                trading_db
+      MasterUsername:        trading
+      MasterUserPassword:    !Ref DBPassword
+      AllocatedStorage:      20        # FREE TIER: 20GB gp2
+      StorageType:           gp2
+      MultiAZ:               false     # Keep single-AZ for free tier
+      PubliclyAccessible:    false
+      DBSubnetGroupName:     !Ref DBSubnetGroup
+      VPCSecurityGroups:     [!Ref DBSecurityGroup]
+      BackupRetentionPeriod: 7
+      DeletionProtection:    false
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-postgres
+
+  # ── Secrets Manager ─────────────────────────────────────────────────────────
+  GroqSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name:        !Sub ${AppName}/groq-api-key
+      Description: Groq API key for LLM inference
+      SecretString: !Sub '{"GROQ_API_KEY":"${GroqApiKey}"}'
+
+  DBUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name:        !Sub ${AppName}/db-url
+      Description: PostgreSQL JDBC URL
+      SecretString: !Sub
+        - '{"url":"jdbc:postgresql://${DBEndpoint}:5432/trading_db"}'
+        - DBEndpoint: !GetAtt PostgresDB.Endpoint.Address
+
+  # ── IAM Role for EC2 ────────────────────────────────────────────────────────
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AppName}-ec2-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action:    sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore  # Session Manager (no SSH needed)
+      Policies:
+        - PolicyName: MipEC2Policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AppName}/*
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ec2/${AppName}*
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref EC2Role]
+
+  # ── EC2 Instance (t2.micro — FREE TIER) ─────────────────────────────────────
+  AppInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PostgresDB
+    Properties:
+      InstanceType:       !Ref InstanceType
+      ImageId:            !FindInMap [RegionAMI, !Ref AWS::Region, AMI]
+      KeyName:            !Ref KeyPairName
+      SubnetId:           !Ref PublicSubnet1
+      SecurityGroupIds:   [!Ref AppSecurityGroup]
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20      # FREE TIER: 30GB total EBS
+            VolumeType: gp2
+      Tags:
+        - Key: Name; Value: !Sub ${AppName}-api
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
+
+          echo "=== Installing Docker ==="
+          dnf update -y
+          dnf install -y docker curl jq aws-cli
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+
+          echo "=== Fetching secrets ==="
+          GROQ_KEY=$(aws secretsmanager get-secret-value \
+            --secret-id ${AppName}/groq-api-key \
+            --region ${AWS::Region} \
+            --query SecretString --output text | jq -r .GROQ_API_KEY)
+
+          DB_URL=$(aws secretsmanager get-secret-value \
+            --secret-id ${AppName}/db-url \
+            --region ${AWS::Region} \
+            --query SecretString --output text | jq -r .url)
+
+          echo "=== Running PostgreSQL init (pgvector extension) ==="
+          # pgvector is enabled via application.yml CREATE EXTENSION IF NOT EXISTS vector
+          # RDS Postgres 16 supports pgvector natively
+
+          echo "=== Pulling & Starting MIP API ==="
+          docker pull ${DockerImage}
+
+          docker run -d \
+            --name mip-api \
+            --restart unless-stopped \
+            -p 8080:8080 \
+            -e SPRING_PROFILES_ACTIVE=${SpringProfile},no-kafka \
+            -e GROQ_API_KEY="$GROQ_KEY" \
+            -e SPRING_DATASOURCE_URL="$DB_URL" \
+            -e SPRING_DATASOURCE_USERNAME=trading \
+            -e SPRING_DATASOURCE_PASSWORD=${DBPassword} \
+            -e TZ=Asia/Kolkata \
+            -e JAVA_OPTS="-Xmx700m -XX:+UseZGC -Dspring.profiles.active=${SpringProfile},no-kafka" \
+            ${DockerImage}
+
+          echo "=== Installing Nginx (reverse proxy) ==="
+          dnf install -y nginx
+          cat > /etc/nginx/conf.d/mip.conf <<'NGINX'
+          server {
+              listen 80;
+              server_name _;
+
+              location /api/ {
+                  proxy_pass         http://127.0.0.1:8080;
+                  proxy_set_header   Host $host;
+                  proxy_set_header   X-Real-IP $remote_addr;
+                  proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header   X-Forwarded-Proto $scheme;
+              }
+
+              location /api/v1/analyze/stream {
+                  proxy_pass              http://127.0.0.1:8080;
+                  proxy_buffering         off;
+                  proxy_cache             off;
+                  proxy_read_timeout      3600s;
+                  proxy_http_version      1.1;
+                  proxy_set_header        Connection '';
+                  chunked_transfer_encoding on;
+              }
+
+              location / {
+                  proxy_pass http://127.0.0.1:8080;
+                  proxy_set_header Host $host;
+              }
+          }
+          NGINX
+          systemctl enable --now nginx
+
+          echo "=== Setup complete ==="
+          docker logs mip-api --tail 50
+
+  # ── Application Load Balancer (optional — skip for pure free tier) ──────────
+  # NOTE: ALB is NOT free-tier eligible ($0.008/LCU-hr). Remove if cost-conscious.
+  # Use the EC2 public IP directly for free.
+
+  AppLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name:            !Sub ${AppName}-alb
+      Scheme:          internet-facing
+      Type:            application
+      Subnets:         [!Ref PublicSubnet1, !Ref PublicSubnet2]
+      SecurityGroups:  [!Ref ALBSecurityGroup]
+
+  ALBTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name:               !Sub ${AppName}-tg
+      Port:               8080
+      Protocol:           HTTP
+      VpcId:              !Ref MipVPC
+      TargetType:         instance
+      HealthCheckPath:    /actuator/health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount:      2
+      UnhealthyThresholdCount:    3
+      Targets:
+        - Id: !Ref AppInstance
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref AppLoadBalancer
+      Port:            80
+      Protocol:        HTTP
+      DefaultActions:
+        - Type:           forward
+          TargetGroupArn: !Ref ALBTargetGroup
+
+  # ── CloudWatch Log Group ────────────────────────────────────────────────────
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:    !Sub /ec2/${AppName}
+      RetentionInDays: 7   # Keep logs 7 days (free tier: 5GB/month)
+
+# ─────────────────────────────── Outputs ─────────────────────────────────────
+Outputs:
+
+  AppPublicIP:
+    Description: EC2 Public IP (direct access — no ALB cost)
+    Value:        !GetAtt AppInstance.PublicIp
+    Export:
+      Name: !Sub ${AWS::StackName}-PublicIP
+
+  LoadBalancerDNS:
+    Description: Application Load Balancer DNS (if kept)
+    Value:        !GetAtt AppLoadBalancer.DNSName
+    Export:
+      Name: !Sub ${AWS::StackName}-ALBDNS
+
+  APIEndpoint:
+    Description: API base URL
+    Value:        !Sub http://${AppLoadBalancer.DNSName}/api/v1
+
+  DBEndpoint:
+    Description: PostgreSQL endpoint
+    Value:        !GetAtt PostgresDB.Endpoint.Address
+    Export:
+      Name: !Sub ${AWS::StackName}-DBEndpoint
+
+  DBSecretARN:
+    Description: Secrets Manager ARN for DB URL
+    Value:        !Ref DBUrlSecret

@@ -1,0 +1,65 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Render.com Deployment — render.yaml (Infrastructure as Code)
+# Free Tier: 1 web service (512MB RAM) + 1 PostgreSQL (1GB) + 1 Redis
+# Deploy: Connect GitHub repo at https://dashboard.render.com/new/blueprint
+# ═══════════════════════════════════════════════════════════════════════════════
+
+services:
+  # ── Spring Boot API (Free tier: 512MB, 0.1 CPU, spins down after 15min) ────
+  - type: web
+    name: mip-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext:  .
+    region: singapore   # closest to India
+    plan:   free        # free tier
+    healthCheckPath: /actuator/health
+    envVars:
+      - key:   SPRING_PROFILES_ACTIVE
+        value: groq          # Use Groq free API on Render (Ollama needs >512MB)
+      - key:   GROQ_API_KEY
+        sync: false          # Set manually in Render dashboard
+      - key:   SPRING_DATASOURCE_URL
+        fromDatabase:
+          name:     mip-postgres
+          property: connectionString
+      - key:   SPRING_KAFKA_BOOTSTRAP_SERVERS
+        value: ""            # Disable Kafka on free tier (use in-memory)
+      - key:   TZ
+        value: Asia/Kolkata
+      - key:   JAVA_OPTS
+        value: >-
+          -Xmx400m
+          -XX:+UseZGC
+          -Dspring.profiles.active=groq,no-kafka
+    buildCommand: ""       # Docker build handles this
+    startCommand: ""       # Entrypoint in Dockerfile
+
+  # ── React Frontend (Static site — always free on Render) ─────────────────
+  - type: web
+    name: mip-ui
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: frontend/dist
+    region: singapore
+    plan:   free
+    routes:
+      - type:   rewrite
+        source: /*
+        destination: /index.html   # SPA routing
+    headers:
+      - path: /*
+        name:  Cache-Control
+        value: public, max-age=3600
+    envVars:
+      - key:   VITE_API_URL
+        value: https://mip-api.onrender.com
+
+databases:
+  - name: mip-postgres
+    databaseName: trading_db
+    user:         trading
+    plan:         free    # 1GB PostgreSQL — no pgvector on free tier
+    # Note: Install pgvector via custom SQL after creation:
+    # psql $DATABASE_URL -c "CREATE EXTENSION IF NOT EXISTS vector;"
+    region: singapore

@@ -1,0 +1,35 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * { box-sizing: border-box; }
+  :root { color-scheme: dark; }
+  html { font-size: 14px; }
+  body { @apply bg-surface-200 text-gray-100; }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar       { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: #0f1117; }
+  ::-webkit-scrollbar-thumb { background: #3d4267; border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: #6366f1; }
+
+  /* Selection */
+  ::selection { background: rgba(99,102,241,0.3); }
+}
+
+@layer utilities {
+  .line-clamp-1 { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+  .line-clamp-2 { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+  /* Ticker scroll animation */
+  @keyframes tickerScroll {
+    0%   { transform: translateX(50%);   }
+    100% { transform: translateX(-150%); }
+  }
+  .animate-ticker-scroll {
+    animation: tickerScroll 45s linear infinite;
+    will-change: transform;
+  }
+  .animate-ticker-scroll:hover { animation-play-state: paused; }
+}

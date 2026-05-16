@@ -1,0 +1,86 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# GCP Cloud Build + Cloud Run Deployment
+# Free Tier: 2M requests/month on Cloud Run + $300 new account credits
+# Usage:
+#   gcloud builds submit --config deploy/gcp/cloudbuild.yaml
+#   gcloud run deploy mip-api --image gcr.io/$PROJECT_ID/mip-api --region us-central1
+# ═══════════════════════════════════════════════════════════════════════════════
+
+steps:
+  # Build backend Docker image
+  - name: 'gcr.io/cloud-builders/docker'
+    id:   'build-backend'
+    args:
+      - build
+      - --tag=gcr.io/$PROJECT_ID/mip-api:$COMMIT_SHA
+      - --tag=gcr.io/$PROJECT_ID/mip-api:latest
+      - --cache-from=gcr.io/$PROJECT_ID/mip-api:latest
+      - --build-arg=BUILDKIT_INLINE_CACHE=1
+      - .
+
+  # Build frontend
+  - name: 'node:20-alpine'
+    id:   'build-frontend'
+    dir:  'frontend'
+    args:
+      - sh
+      - -c
+      - |
+        npm ci --silent &&
+        VITE_API_URL=https://$_SERVICE_URL npm run build
+
+  # Push to GCR
+  - name: 'gcr.io/cloud-builders/docker'
+    id:   'push-image'
+    args:
+      - push
+      - --all-tags
+      - gcr.io/$PROJECT_ID/mip-api
+    waitFor: ['build-backend']
+
+  # Deploy to Cloud Run
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id:   'deploy-cloudrun'
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - mip-api
+      - --image=gcr.io/$PROJECT_ID/mip-api:$COMMIT_SHA
+      - --region=$_REGION
+      - --platform=managed
+      - --allow-unauthenticated
+      - --port=8080
+      - --memory=1Gi
+      - --cpu=1
+      - --max-instances=3
+      - --min-instances=0         # Scale to zero (cost saving)
+      - --concurrency=80
+      - --timeout=300s
+      - --set-env-vars=SPRING_PROFILES_ACTIVE=groq,TZ=Asia/Kolkata
+      - --set-secrets=GROQ_API_KEY=groq-api-key:latest
+      - --set-secrets=POSTGRES_PASSWORD=postgres-password:latest
+    waitFor: ['push-image']
+
+  # Deploy frontend to Firebase Hosting (free static hosting)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id:   'deploy-frontend'
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        npm install -g firebase-tools &&
+        firebase deploy --only hosting --project $PROJECT_ID
+    waitFor: ['build-frontend']
+
+substitutions:
+  _REGION: us-central1
+  _SERVICE_URL: mip-api-xxxxxxxx-uc.a.run.app  # Replace after first deploy
+
+options:
+  logging:    CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+images:
+  - gcr.io/$PROJECT_ID/mip-api:$COMMIT_SHA
+  - gcr.io/$PROJECT_ID/mip-api:latest

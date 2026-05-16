@@ -1,0 +1,200 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Docker Compose — Full Local Development Stack
+# All services are FREE & Open Source
+#
+# Services:
+#   app         — Spring Boot + Spring AI (Java 21)
+#   postgres    — PostgreSQL 16 + pgvector (vector store)
+#   kafka       — Apache Kafka 3.7 (event streaming)
+#   zookeeper   — Kafka coordination
+#   ollama      — Local LLM server (Llama 3.1 — 100% free)
+#   prometheus  — Metrics scraping
+#   grafana     — Metrics visualization
+#   redpanda-console — Kafka UI
+#
+# Usage:
+#   docker compose up -d              # start all
+#   docker compose up app postgres    # start only backend
+#   docker compose logs -f app        # follow logs
+#   docker compose down -v            # stop + remove volumes
+# ═══════════════════════════════════════════════════════════════════════════════
+
+services:
+
+  # ── PostgreSQL 16 + pgvector ─────────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: mip-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       trading_db
+      POSTGRES_USER:     trading
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trading_dev_2024}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test:     ["CMD-SHELL", "pg_isready -U trading -d trading_db"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+
+  # ── Zookeeper ─────────────────────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.7.0
+    container_name: mip-zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+
+  # ── Apache Kafka ──────────────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.7.0
+    container_name: mip-kafka
+    restart: unless-stopped
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_LOG_SEGMENT_BYTES: 67108864
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test:     ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout:  10s
+      retries:  5
+
+  # ── Redpanda Console (Kafka UI) ───────────────────────────────────────────────
+  redpanda-console:
+    image: redpandadata/console:v2.7.0
+    container_name: mip-kafka-ui
+    restart: unless-stopped
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_BROKERS: kafka:29092
+    ports:
+      - "8088:8080"
+
+  # ── Ollama (Local LLM — 100% Free) ───────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mip-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    # Pull Llama 3.1 8B model on first start (4.7GB download)
+    # For lighter option use: llama3.2:3b (2GB)
+    entrypoint: ["/bin/sh", "-c", "ollama serve & sleep 10 && ollama pull ${OLLAMA_MODEL:-llama3.1:8b} && wait"]
+    deploy:
+      resources:
+        limits:
+          memory: 8G   # Llama 3.1 8B needs ~5-6GB RAM
+    # Uncomment for GPU support:
+    # runtime: nvidia
+    # environment:
+    #   NVIDIA_VISIBLE_DEVICES: all
+
+  # ── Spring Boot Application ───────────────────────────────────────────────────
+  app:
+    build:
+      context:    .
+      dockerfile: Dockerfile
+      target:     runtime
+    container_name: mip-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      # Database
+      SPRING_DATASOURCE_URL:      jdbc:postgresql://postgres:5432/trading_db
+      SPRING_DATASOURCE_USERNAME: trading
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-trading_dev_2024}
+      # Kafka
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # LLM — defaults to Ollama (free); override with OPENAI or GROQ
+      SPRING_PROFILES_ACTIVE:     ${SPRING_PROFILES_ACTIVE:-ollama}
+      OLLAMA_BASE_URL:            http://ollama:11434
+      OLLAMA_MODEL:               ${OLLAMA_MODEL:-llama3.1:8b}
+      OPENAI_API_KEY:             ${OPENAI_API_KEY:-not-set}
+      GROQ_API_KEY:               ${GROQ_API_KEY:-not-set}
+      # Spring AI VectorStore (pgvector)
+      SPRING_AI_VECTORSTORE_PGVECTOR_INDEX_TYPE: HNSW
+      # App settings
+      TZ: Asia/Kolkata
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test:     ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 30s
+      timeout:  15s
+      start_period: 90s
+      retries:  5
+
+  # ── Prometheus ────────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    container_name: mip-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    ports:
+      - "9090:9090"
+
+  # ── Grafana ───────────────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana-oss:11.2.0
+    container_name: mip-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP:     "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./infra/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    ports:
+      - "3001:3000"
+
+volumes:
+  postgres_data:
+  zookeeper_data:
+  zookeeper_log:
+  kafka_data:
+  ollama_models:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  default:
+    name: mip-network
+    driver: bridge

@@ -1,0 +1,163 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Market Intelligence Platform — Spring Boot 3.4 + Spring AI + Java 21
+# ═══════════════════════════════════════════════════════════════════════════════
+
+spring:
+  application:
+    name: market-intelligence-platform
+
+  # ── Java 21 Virtual Threads ──────────────────────────────────────────────────
+  threads:
+    virtual:
+      enabled: true    # Enable Project Loom virtual threads for all thread pools
+
+  # ── Spring AI Configuration ─────────────────────────────────────────────────
+  ai:
+    openai:                          # or anthropic/azure-openai
+      api-key: ${OPENAI_API_KEY}
+      chat:
+        options:
+          model: gpt-4o
+          temperature: 0.1           # Low temperature for deterministic trading analysis
+          max-tokens: 4096
+      embedding:
+        options:
+          model: text-embedding-3-large
+
+    # Vector Store (pgvector for production; in-memory for dev)
+    vectorstore:
+      pgvector:
+        initialize-schema: true
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 3072             # text-embedding-3-large dimensions
+
+  # ── Datasource ──────────────────────────────────────────────────────────────
+  datasource:
+    url: jdbc:postgresql://localhost:5432/trading_db
+    username: ${DB_USER:trading}
+    password: ${DB_PASSWORD:trading}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+      virtual-threads-executor: true  # Java 21: HikariCP with virtual threads
+
+  # ── Flyway Migrations ────────────────────────────────────────────────────────
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  # ── Kafka ────────────────────────────────────────────────────────────────────
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: 1
+      compression-type: lz4
+      batch-size: 65536            # 64KB batch for throughput
+      linger-ms: 5
+    consumer:
+      group-id: market-intelligence
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      auto-offset-reset: latest
+      max-poll-records: 500
+      properties:
+        spring.json.trusted.packages: "com.trading.*"
+    listener:
+      concurrency: 4               # 4 consumer threads (virtual thread compatible)
+      ack-mode: BATCH
+
+  # ── WebFlux ──────────────────────────────────────────────────────────────────
+  webflux:
+    base-path: /
+
+  # ── Jackson ──────────────────────────────────────────────────────────────────
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+    default-property-inclusion: NON_NULL
+
+# ── Resilience4j ────────────────────────────────────────────────────────────────
+resilience4j:
+  circuitbreaker:
+    instances:
+      orchestrator:
+        register-health-indicator: true
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+      market-scanner:
+        sliding-window-size: 10
+        failure-rate-threshold: 60
+  ratelimiter:
+    instances:
+      llm-calls:
+        limit-for-period: 60         # 60 requests per refresh period
+        limit-refresh-period: 1m
+        timeout-duration: 5s
+
+# ── Actuator / Monitoring ────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+    tags:
+      application: ${spring.application.name}
+  health:
+    kafka:
+      enabled: true
+    db:
+      enabled: true
+
+# ── Logging ──────────────────────────────────────────────────────────────────────
+logging:
+  level:
+    root: INFO
+    com.trading: DEBUG
+    org.springframework.ai: INFO
+    org.springframework.kafka: WARN
+    org.hibernate.SQL: DEBUG
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%t] %-5level %logger{36} - %msg%n"
+
+# ── Application-specific ─────────────────────────────────────────────────────────
+trading:
+  market:
+    timezone: Asia/Kolkata
+    nse-open: "09:15"
+    nse-close: "15:30"
+    mcx-close: "23:30"    # MCX International closes at 11:30 PM IST
+
+  risk:
+    max-risk-per-trade-pct: 2.0
+    daily-loss-limit-pct: 3.0
+    margin-utilization-max-pct: 40.0
+
+  agents:
+    orchestrator:
+      max-parallel-agents: 4
+      timeout-seconds: 30
+    memory:
+      max-history-turns: 20
+    rag:
+      top-k: 3
+      similarity-threshold: 0.60
+
+  kafka:
+    topics:
+      ticks-nse: market.ticks.nse
+      ticks-mcx: market.ticks.mcx
+      signals: trading.signals
+      orders: trading.orders
+      breakouts: analysis.breakouts

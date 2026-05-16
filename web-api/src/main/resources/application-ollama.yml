@@ -1,0 +1,66 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# Spring AI — Ollama Profile (LOCAL / OCI Always Free)
+# Activate: SPRING_PROFILES_ACTIVE=ollama
+# Best for: OCI Always Free (24GB RAM), local development
+# Model:    Llama 3.1 8B (~5GB VRAM/RAM) or 3.2 3B (~2GB)
+#
+# Start Ollama locally:
+#   docker run -d -v ollama:/root/.ollama -p 11434:11434 ollama/ollama
+#   docker exec ollama ollama pull llama3.1:8b
+# ═══════════════════════════════════════════════════════════════════════════════
+
+spring:
+  ai:
+    # ── Ollama Chat ────────────────────────────────────────────────────────────
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:
+        enabled: true
+        model:   ${OLLAMA_MODEL:llama3.1:8b}
+        options:
+          temperature:     0.1    # Low temp for deterministic trading analysis
+          top-p:           0.9
+          top-k:           40
+          num-ctx:         8192   # Context window — 8K tokens
+          num-predict:     2048   # Max response tokens
+          repeat-penalty:  1.1
+          seed:            42     # Reproducible outputs
+          # For OCI Ampere A1 (ARM64) — cpu-only inference:
+          num-thread:      4      # Match OCPU count
+          num-gpu:         0      # No GPU on OCI free tier
+      embedding:
+        enabled: true
+        model:   nomic-embed-text   # Pull: ollama pull nomic-embed-text
+        options:
+          num-ctx: 512              # Embedding window
+
+    # ── Disable other providers ───────────────────────────────────────────────
+    openai:
+      api-key: "not-configured"
+      chat:
+        enabled: false
+      embedding:
+        enabled: false
+
+  # ── Auto-pull models on startup ──────────────────────────────────────────────
+  # Handled by docker-compose ollama entrypoint or manual pull
+
+# ── Application Config ────────────────────────────────────────────────────────
+trading:
+  llm:
+    provider:    ollama
+    model:       ${OLLAMA_MODEL:llama3.1:8b}
+    max-tokens:  2048
+    temperature: 0.1
+    description: "Local Llama 3.1 8B via Ollama (free, private, offline-capable)"
+
+  rag:
+    embedding:
+      model:     nomic-embed-text
+      dimension: 768    # nomic-embed-text produces 768-dim vectors
+      provider:  ollama
+
+logging:
+  level:
+    org.springframework.ai.ollama: DEBUG
+    root: INFO

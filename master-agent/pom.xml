@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.trading</groupId>
+        <artifactId>market-intelligence-platform</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>master-agent</artifactId>
+    <name>Master Agent — Orchestrator Module</name>
+    <description>
+        MasterAgent orchestrator that coordinates all SubAgents via the Master-SubAgent API pattern.
+        Provides: intent parsing, agent selection, parallel StructuredTaskScope execution, LLM synthesis.
+        Exposes: REST API v2 at /api/v2/master/* and /api/v2/agents/*
+    </description>
+
+    <dependencies>
+        <!-- Core domain: AgentTask, AgentResult, SubAgent, MasterAgentRequest/Response -->
+        <dependency>
+            <groupId>com.trading</groupId>
+            <artifactId>core-domain</artifactId>
+        </dependency>
+
+        <!-- All sub-agents live in agent-framework -->
+        <dependency>
+            <groupId>com.trading</groupId>
+            <artifactId>agent-framework</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!-- Risk engine for ConfidenceSubAgent -->
+        <dependency>
+            <groupId>com.trading</groupId>
+            <artifactId>risk-engine</artifactId>
+        </dependency>
+
+        <!-- Spring AI -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-openai-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- Spring Boot Web (REST + SSE) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- Actuator for health and metrics -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!-- Micrometer -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- Jackson for SSE event serialization -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!-- Test -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

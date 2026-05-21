@@ -3,20 +3,22 @@ import { useAppStore } from '@/store/useAppStore'
 import {
   LayoutDashboard, MessageSquareCode, TrendingUp,
   BarChart3, Shield, Newspaper, Settings, ChevronLeft,
-  Activity, Zap, Globe
+  Activity, Zap, Globe, DollarSign, Target
 } from 'lucide-react'
 
 const NAV_ITEMS = [
-  { id: 'dashboard',   label: 'Dashboard',       icon: LayoutDashboard },
-  { id: 'agent',       label: 'AI Agent Chat',   icon: MessageSquareCode },
-  { id: 'scanner',     label: 'Market Scanner',  icon: Zap },
-  { id: 'signals',     label: 'Signal Feed',     icon: TrendingUp },
-  { id: 'options',     label: 'Options Chain',   icon: BarChart3 },
-  { id: 'risk',        label: 'Risk & P&L',      icon: Shield },
-  { id: 'backtest',    label: 'Backtest',        icon: Activity },
-  { id: 'sentiment',   label: 'Sentiment',       icon: Newspaper },
-  { id: 'deploy',      label: 'Cloud Deploy',    icon: Globe },
-  { id: 'settings',    label: 'Settings',        icon: Settings },
+  { id: 'dashboard',   label: 'Dashboard',        icon: LayoutDashboard },
+  { id: 'accurate',    label: '90% Signals',      icon: Target,          highlight: true },
+  { id: 'agent',       label: 'AI Agent Chat',    icon: MessageSquareCode },
+  { id: 'scanner',     label: 'Market Scanner',   icon: Zap },
+  { id: 'signals',     label: 'Signal Feed',      icon: TrendingUp },
+  { id: 'currency',    label: 'Currency / FX',    icon: DollarSign },
+  { id: 'options',     label: 'Options Chain',    icon: BarChart3 },
+  { id: 'risk',        label: 'Risk & P&L',       icon: Shield },
+  { id: 'backtest',    label: 'Backtest',         icon: Activity },
+  { id: 'sentiment',   label: 'Sentiment',        icon: Newspaper },
+  { id: 'deploy',      label: 'Cloud Deploy',     icon: Globe },
+  { id: 'settings',    label: 'Settings',         icon: Settings },
 ]
 
 export function Sidebar() {
@@ -58,7 +60,7 @@ export function Sidebar() {
 
       {/* Nav items */}
       <nav className="flex-1 py-2 space-y-0.5 overflow-y-auto">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+        {NAV_ITEMS.map(({ id, label, icon: Icon, highlight }) => (
           <button
             key={id}
             onClick={() => setActiveTab(id)}
@@ -66,14 +68,23 @@ export function Sidebar() {
               'w-full flex items-center gap-3 px-4 py-2.5 text-sm transition-all duration-150 rounded-none',
               'hover:bg-surface-400 hover:text-white',
               activeTab === id
-                ? 'bg-brand/10 text-brand border-r-2 border-brand font-medium'
-                : 'text-gray-400',
+                ? highlight
+                  ? 'bg-yellow-500/15 text-yellow-400 border-r-2 border-yellow-400 font-medium'
+                  : 'bg-brand/10 text-brand border-r-2 border-brand font-medium'
+                : highlight
+                  ? 'text-yellow-500 hover:text-yellow-300'
+                  : 'text-gray-400',
               !isSidebarOpen && 'justify-center px-2'
             )}
             title={!isSidebarOpen ? label : undefined}
           >
-            <Icon className="w-4 h-4 flex-shrink-0" />
-            {isSidebarOpen && <span className="truncate">{label}</span>}
+            <Icon className={cn('w-4 h-4 flex-shrink-0', highlight && activeTab !== id && 'text-yellow-500')} />
+            {isSidebarOpen && (
+              <span className="truncate flex items-center gap-1.5">
+                {label}
+                {highlight && <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-yellow-500/20 text-yellow-400">NEW</span>}
+              </span>
+            )}
           </button>
         ))}
       </nav>

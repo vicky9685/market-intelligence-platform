@@ -1,0 +1,49 @@
+#cloud-config
+# ═══════════════════════════════════════════════════════════════════════════════
+# Cloud-Init: Auto-bootstrap OCI VM on first boot
+# Runs as root during VM provisioning — no SSH needed for initial setup
+# ═══════════════════════════════════════════════════════════════════════════════
+runcmd:
+  # Wait for cloud-init network
+  - sleep 30
+  # System update
+  - dnf update -y -q
+  - dnf install -y -q git curl wget
+  # Install Docker
+  - dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+  - dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  - systemctl enable --now docker
+  - usermod -aG docker opc
+  # Firewall
+  - firewall-cmd --permanent --add-port=80/tcp
+  - firewall-cmd --permanent --add-port=443/tcp
+  - firewall-cmd --permanent --add-port=8080/tcp
+  - firewall-cmd --reload
+  # Clone repo
+  - git clone ${repo_url} /opt/mip
+  - chown -R opc:opc /opt/mip
+  # Install Ollama
+  - curl -fsSL https://ollama.ai/install.sh | sh
+  - systemctl enable --now ollama
+  - sleep 10
+  # Pull model (background)
+  - nohup ollama pull ${ollama_model} > /var/log/ollama-pull.log 2>&1 &
+  # Create .env from template
+  - cp /opt/mip/deploy/oci/.env.oci /opt/mip/.env
+  # Swap
+  - dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+  - chmod 600 /swapfile
+  - mkswap /swapfile -q
+  - swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  # Install MIP systemd service
+  - cp /opt/mip/deploy/oci/systemd/mip.service /etc/systemd/system/mip.service
+  - systemctl daemon-reload
+  - systemctl enable mip.service
+  # Log completion
+  - echo "Cloud-init complete at $(date)" >> /var/log/mip-init.log
+
+final_message: |
+  Market Intelligence Platform VM bootstrapped!
+  Edit /opt/mip/.env then run: systemctl start mip
+  SSH: ssh opc@$(curl -s ifconfig.me)

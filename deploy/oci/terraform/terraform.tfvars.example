@@ -1,0 +1,23 @@
+# ── Copy this file to terraform.tfvars and fill in your values ────────────────
+# terraform.tfvars is gitignored — never commit with real values!
+
+# OCI Identity (from OCI Console → Profile → API Keys)
+tenancy_ocid     = "ocid1.tenancy.oc1..aaaa..."
+user_ocid        = "ocid1.user.oc1..aaaa..."
+fingerprint      = "aa:bb:cc:dd:ee:ff:..."
+private_key_path = "~/.oci/oci_api_key.pem"
+
+# Region (Mumbai for Indian markets — lowest latency to NSE/MCX)
+region = "ap-mumbai-1"
+
+# Compartment (use root compartment OCID = tenancy_ocid for simplicity)
+compartment_id = "ocid1.tenancy.oc1..aaaa..."
+
+# SSH key (paste your ~/.ssh/id_rsa.pub or id_ed25519.pub content)
+ssh_public_key = "ssh-ed25519 AAAA... your@email.com"
+
+# Your GitHub repo
+repo_url = "https://github.com/YOUR_USERNAME/market-intelligence-platform.git"
+
+# Ollama model (3b for faster startup, 8b for better analysis quality)
+ollama_model = "llama3.2:3b"

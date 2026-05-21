@@ -1,0 +1,40 @@
+[Unit]
+Description=Market Intelligence Platform (NSE/MCX Trading AI)
+Documentation=https://github.com/YOUR_USERNAME/market-intelligence-platform
+Requires=docker.service ollama.service
+After=docker.service ollama.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/mip
+EnvironmentFile=/opt/mip/.env
+
+# Start: launch full Docker Compose stack
+ExecStart=/usr/bin/docker compose \
+    -f /opt/mip/deploy/oci/docker-compose.oci.yml \
+    up -d --remove-orphans
+
+# Stop: graceful shutdown
+ExecStop=/usr/bin/docker compose \
+    -f /opt/mip/deploy/oci/docker-compose.oci.yml \
+    down --timeout 30
+
+# Reload: pull new images and restart
+ExecReload=/bin/bash -c '\
+    /usr/bin/docker compose -f /opt/mip/deploy/oci/docker-compose.oci.yml pull && \
+    /usr/bin/docker compose -f /opt/mip/deploy/oci/docker-compose.oci.yml up -d --remove-orphans'
+
+TimeoutStartSec=300
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=30
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mip
+
+[Install]
+WantedBy=multi-user.target

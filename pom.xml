@@ -19,7 +19,8 @@
         <module>core-domain</module>
         <module>risk-engine</module>
         <module>strategy-engine</module>
-        <module>agent-framework</module>
+        <module>agent-framework</module>   <!-- SubAgent interface + AbstractSubAgent + Registry + 7 sub-agents -->
+        <module>master-agent</module>      <!-- MasterAgent orchestrator + SSE streaming -->
         <module>data-pipeline</module>
         <module>web-api</module>
     </modules>

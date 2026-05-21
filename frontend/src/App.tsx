@@ -10,6 +10,8 @@ import { BacktestPanel }  from '@/components/backtest/BacktestPanel'
 import { CloudDeployPanel } from '@/components/deploy/CloudDeployPanel'
 import { useSignalFeed }  from '@/hooks/useSSE'
 import { Settings, Shield, Newspaper, Zap, BarChart3 } from 'lucide-react'
+import { CurrencyTradingPanel } from '@/components/currency/CurrencyTradingPanel'
+import { AccurateSignalDashboard } from '@/components/unified/AccurateSignalDashboard'
 
 // Placeholder panels for tabs not yet built
 function PlaceholderPanel({ icon: Icon, title, desc }: { icon: any; title: string; desc: string }) {
@@ -35,6 +37,7 @@ const PANEL_MAP: Record<string, React.ReactNode> = {
       desc="Real-time breakout detection, ORB, VWAP deviation scan, sector rotation — powered by MarketScannerAgent." />
   ),
   signals:   <SignalFeed />,
+  accurate:  <AccurateSignalDashboard />,
   options:   <OptionsChain />,
   risk:      (
     <PlaceholderPanel icon={Shield}
@@ -47,6 +50,7 @@ const PANEL_MAP: Record<string, React.ReactNode> = {
       title="Sentiment & Macro"
       desc="FII/DII flows, global cues, earnings calendar, RBI/FOMC impact — powered by NewsSentimentAgent." />
   ),
+  currency:  <CurrencyTradingPanel />,
   deploy:    <CloudDeployPanel />,
   settings:  (
     <PlaceholderPanel icon={Settings}
@@ -63,7 +67,8 @@ export default function App() {
 
   const panel = PANEL_MAP[activeTab] ?? PANEL_MAP['dashboard']
   // Dashboard needs scroll; others fill height
-  const isScroll = activeTab === 'dashboard' || activeTab === 'backtest'
+  const isScroll = activeTab === 'dashboard' || activeTab === 'backtest' || activeTab === 'currency'
+  const isFull   = activeTab === 'accurate'
 
   return (
     <div className="flex h-screen bg-surface-200 overflow-hidden">
@@ -72,7 +77,7 @@ export default function App() {
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
         <TopBar />
 
-        <main className={isScroll ? 'flex-1 overflow-y-auto p-4' : 'flex-1 overflow-hidden flex flex-col'}>
+        <main className={isFull ? 'flex-1 overflow-hidden flex flex-col p-0' : isScroll ? 'flex-1 overflow-y-auto p-4' : 'flex-1 overflow-hidden flex flex-col'}>
           {panel}
         </main>
       </div>
